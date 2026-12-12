@@ -20,6 +20,9 @@ from .web import VestelWebAuthError, VestelWebClient, VestelWebError, parse_devi
 
 _LOGGER = logging.getLogger(__name__)
 
+# Erst nach so vielen Fehlversuchen in Folge "nicht erreichbar" protokollieren.
+FEHLER_SCHWELLE = 3
+
 
 class VestelWebLog:
     """Holt Geräte-Logs und Ladevorgänge und schreibt sie ins Protokoll."""
@@ -43,6 +46,7 @@ class VestelWebLog:
         self._unsub: Callable[[], None] | None = None
         self._running = False
         self._error_logged = False
+        self._fehler_in_folge = 0
 
     @callback
     def start(self) -> None:
@@ -83,7 +87,9 @@ class VestelWebLog:
                 letzter_abruf=dt_util.now().isoformat(timespec="seconds"),
                 letzter_fehler=None,
                 log_groesse_kb=round(len(blob) / 1024),
+                fehler_in_folge=0,
             )
+            self._fehler_in_folge = 0
             if self._error_logged:
                 self.coordinator.add_log("verbindung", "Weboberfläche wieder erreichbar")
                 self._error_logged = False
@@ -97,10 +103,14 @@ class VestelWebLog:
                 )
                 self._error_logged = True
         except (VestelWebError, Exception) as err:  # noqa: BLE001
-            status["letzter_fehler"] = str(err)
-            if not self._error_logged:
+            self._fehler_in_folge += 1
+            status["letzter_fehler"] = str(err) or repr(err)
+            status["fehler_in_folge"] = self._fehler_in_folge
+            if not self._error_logged and self._fehler_in_folge >= FEHLER_SCHWELLE:
                 self.coordinator.add_log(
-                    "verbindung", "Weboberfläche nicht erreichbar", {"fehler": str(err)}
+                    "verbindung",
+                    "Weboberfläche nicht erreichbar",
+                    {"fehler": str(err) or repr(err), "versuche": self._fehler_in_folge},
                 )
                 self._error_logged = True
             _LOGGER.debug("Weboberfläche: %s", err, exc_info=True)

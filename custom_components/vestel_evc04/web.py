@@ -23,6 +23,9 @@ import aiohttp
 _LOGGER = logging.getLogger(__name__)
 
 TIMEOUT = aiohttp.ClientTimeout(total=90)
+# Die Box packt die Geräte-Logs bei jedem Abruf neu als ZIP; bei mehreren MB
+# dauert das deutlich länger als normale Seitenabrufe.
+LOG_TIMEOUT = aiohttp.ClientTimeout(total=240)
 
 # 15.11.2026-12:55:25 [DEBUG] RECEIVED: {"type": "Authorize", "idTag": "fcf70f46"}
 _LINE_RE = re.compile(
@@ -178,7 +181,12 @@ class VestelWebClient:
             )
         self._logged_in = True
 
-    async def _get(self, path: str, params: dict[str, Any] | None = None) -> bytes:
+    async def _get(
+        self,
+        path: str,
+        params: dict[str, Any] | None = None,
+        timeout: aiohttp.ClientTimeout = TIMEOUT,
+    ) -> bytes:
         async with self._lock:
             for attempt in range(2):
                 if not self._logged_in:
@@ -188,12 +196,16 @@ class VestelWebClient:
                         f"{self._base}/{path}",
                         params=params,
                         headers=self._headers("/index_main.php"),
-                        timeout=TIMEOUT,
+                        timeout=timeout,
                     ) as r:
                         body = await r.read()
                         ctype = r.headers.get("Content-Type", "")
-                except (aiohttp.ClientError, asyncio.TimeoutError) as err:
-                    raise VestelWebError(f"{path}: {err}") from err
+                except asyncio.TimeoutError as err:
+                    raise VestelWebError(
+                        f"{path}: Zeitüberschreitung nach {timeout.total:.0f} s"
+                    ) from err
+                except aiohttp.ClientError as err:
+                    raise VestelWebError(f"{path}: {err!r}") from err
                 looks_html = "html" in ctype or body[:200].lstrip().startswith(b"<")
                 expired = body.strip() == b"session_expired" or (
                     looks_html and b"button_login" in body
@@ -208,7 +220,7 @@ class VestelWebClient:
 
     async def device_logs(self) -> bytes:
         """Geräte-Logs als ZIP (die Box packt sie bei jedem Abruf neu)."""
-        blob = await self._get("downloadDeviceLogs.php")
+        blob = await self._get("downloadDeviceLogs.php", timeout=LOG_TIMEOUT)
         if not blob.startswith(b"PK"):
             raise VestelWebError("Geräte-Logs: keine ZIP-Datei erhalten")
         return blob
